@@ -7,6 +7,12 @@
 # so a UNC path and a mapped drive letter for the same share both work.
 root = "//nas.example.local/Assets/Audio"
 
+# Index only these folders under the root (and their subfolders); unset = all of it.
+# The rest of the root is never listed, so the root may be a whole drive.
+# folders = ["sfx", "music/loops"]
+# Folders to leave out, also inside a chosen one.
+# exclude_folders = ["sfx/drafts"]
+
 # Folders directly under the root whose children are packs. For a file at
 # packs/<pack>/<a>/<b>/file.wav, pack = "<pack>" and category_path = "<a>/<b>".
 # Outside a pack root, pack is empty and category_path is the whole folder path.

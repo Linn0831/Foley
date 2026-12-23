@@ -20,17 +20,29 @@ Paths can use forward slashes on Windows (`C:/Users/me/...`). A bad value stops 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `root` | (required) | Root of the audio library. A UNC path (`//nas.example.local/Audio`), a mapped drive or a local folder. Every catalog path is stored relative to it, so a UNC path and a drive letter for the same share are interchangeable. Foley only reads from here. |
+| `folders` | `[]` | Folders under the root that make up the library, such as `["sfx", "music/loops"]`; empty = the whole root. See [choosing folders](#choosing-folders). |
+| `exclude_folders` | `[]` | Folders under the root to leave out, also inside a chosen one. |
 | `pack_roots` | `["packs"]` | Folders directly under the root whose children are packs. For `packs/<pack>/<a>/<b>/file.wav`, the pack is `<pack>` and the category path `<a>/<b>`. Outside a pack root the pack is empty and the category path is the whole folder. Search can filter on both. |
 | `settle_minutes` | `10` | Files modified more recently than this (or dated less than this in the future, for clock skew) are skipped until a later run, since they may still be copying or extracting. The scan log lists them by name. |
 | `no_redistribute` | `[]` | Library-relative folders whose files may be used only inside your own products, never passed on by themselves. Some generation services' terms say this for their sound effects. The MCP tools mark these files `"no_redistribute": true`, and `import_to_project` adds a licence warning. Foley has no export or sharing feature; any added later must leave these files out. Example: `["generated/elevenlabs"]`. |
 
 Audio extensions indexed: `.wav .flac .ogg .mp3 .aif .aiff`. A `.json` file with the same name as an audio file in the same folder is that file's sidecar: its `prompt`, `notes`, `title`, `description` and `keywords` become searchable (see [schema.md](schema.md#sidecars)). Archives (`.zip .rar .7z`) are counted, never opened: `foley status` lists the ones without an extracted folder next to them.
 
+### Choosing folders
+
+With `folders` set, only those folders and their subfolders are the library: `foley index`, the scheduled and **Scan now** scans, search and the browser's folder tree keep to them. Foley starts its walk at each chosen folder and never lists the rest of the root, so the root can be a whole drive and the folders far apart on it. (To find a licence file it still looks into the folders above a chosen one, without going into their other subfolders.) `exclude_folders` leaves folders out, inside a chosen one or, without `folders`, anywhere under the root. Paths are relative to the root and written with `/`; on Windows, letter case does not matter. Paths in the catalog stay relative to the root.
+
+- **A folder you no longer choose** (or now exclude): the next scan marks its files `missing`, so they leave search and the browser. Their rows, analysis, stars, notes and ledger entries stay, and choosing the folder again brings them back without analysing anything. The [mass-missing guard](design.md#library-sync) does not count them. As for any missing file, `foley prune --apply` later removes the catalog rows that have no ledger entries.
+- **A chosen folder that is not there** (renamed, mistyped, drive not mounted) is reported by `foley index`, `foley status` and the browser, and nothing under it is marked missing. If none of the chosen folders is there, the run fails. If you renamed it, put the new name in `folders`: the files are recognised as moved and keep their analysis.
+- A change takes effect with the next scan.
+
+With `folders` or `exclude_folders` set, `storage.data_dir` may be inside `root`, as long as it is outside the chosen folders.
+
 ## `[storage]`
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `data_dir` | `%LOCALAPPDATA%\Foley` or `~/.local/share/foley` | Local folder for `catalog.db`, `ledger.db`, the image and peaks caches, PANNs weights, logs, the shortlist and eval reports. It must be outside `library.root`; Foley refuses to start otherwise. |
+| `data_dir` | `%LOCALAPPDATA%\Foley` or `~/.local/share/foley` | Local folder for `catalog.db`, `ledger.db`, the image and peaks caches, PANNs weights, logs, the shortlist and eval reports. It must be outside the library (`library.root`, or the [chosen folders](#choosing-folders)); Foley refuses to start otherwise. |
 
 Back up `ledger.db`: it holds decisions and project usages that cannot be regenerated. `catalog.db` and the caches can be deleted and rebuilt with `foley index`. See [schema.md](schema.md).
 

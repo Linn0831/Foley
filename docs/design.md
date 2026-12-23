@@ -52,7 +52,7 @@ A Python indexer writes a local catalog. Three kinds of consumer read it: the MC
 
 ## Storage and environment
 
-- The library usually lives on a network share; the catalog lives on **local disk** (`%LOCALAPPDATA%\Foley` on Windows, `~/.local/share/foley` elsewhere). SQLite over SMB risks locking failures and corruption. Foley refuses a data folder inside the library.
+- The library usually lives on a network share; the catalog lives on **local disk** (`%LOCALAPPDATA%\Foley` on Windows, `~/.local/share/foley` elsewhere). SQLite over SMB risks locking failures and corruption. Foley refuses a data folder inside the library (with chosen folders: inside or around one of them).
 - Every path is stored **relative to the library root**, with forward slashes, so a catalog works whether the share is reached by UNC path, mapped drive or mount point.
 - Formats: WAV, FLAC, OGG, MP3 and AIFF, matched case-insensitively. Decoding uses soundfile, with ffmpeg as a fallback. Other files are ignored, except archives, which are reported as "not extracted".
 - **Windows-native first, portable always:** pathlib everywhere and no Windows-only APIs on the core path. Windows-specific helpers (logon task, firewall rule) live under `scripts/windows/`.
@@ -78,6 +78,7 @@ Nothing in Foley writes to the library, with one planned exception: duplicate cl
 | New file | Analyse it |
 | Size or modification time changed | Re-analyse it, keeping the same asset id |
 | Path gone | Mark it `missing` and keep the row, so decisions and usages stay valid |
+| Folder no longer chosen (`[library] folders` / `exclude_folders`) | Mark its files `missing` the same way; choosing the folder again restores them without re-analysis |
 | Moved or renamed | Re-point the existing asset to the new path, keeping its analysis and decisions. Matched cheaply by name, size and time when unambiguous, otherwise by content hash |
 | Still being written (modified within `settle_minutes`, either side of now to absorb clock skew) | Skip it until a later run, listing it by name in the log; packs are often extracted in bulk. A modified time further in the future is the file's own date (zip entries store zone-less local time), so it is indexed, not held |
 | Sidecar (`<name>.json` beside `<name>.wav`) added, changed or removed | Read it (only it: the audio is not read again) and rebuild the file's search text. A sidecar that is not a JSON object is recorded with the error |
@@ -86,7 +87,8 @@ Nothing in Foley writes to the library, with one planned exception: duplicate cl
 
 Guards:
 
-- **Mass-missing guard.** If a scan would mark more than 10% of the library (and at least 50 files) missing, the run fails instead. That usually means the share is half-mounted, not that the files were deleted. `--allow-mass-missing` overrides it.
+- **Mass-missing guard.** If a scan would mark more than 10% of the library (and at least 50 files) missing, the run fails instead. That usually means the share is half-mounted, not that the files were deleted. `--allow-mass-missing` overrides it. Files outside the chosen folders are not counted: leaving a folder out is a decision, not a fault.
+- **Chosen folders.** `[library] folders` narrows the library to some folders of the root; the walk starts at each of them. A chosen folder that cannot be found is an error and nothing under it is marked missing, like any folder that cannot be listed.
 - **Locking.** Only one indexer runs at a time, guarded by an OS-level lock that frees itself if the process dies.
 - **History.** Each run is recorded in `index_runs`, which drives resuming and the staleness note that `catalog_status` and every search response carry.
 - **Pruning.** `foley prune` removes catalog rows for assets that have been missing longer than a configured period and have no ledger entries. It touches only local files.

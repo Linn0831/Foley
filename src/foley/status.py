@@ -5,6 +5,8 @@ CONTRACT:
     catalog_status(cfg, conn) -> dict   (compact, JSON-serializable)
         {
           library_root, schema_versions: {catalog, ledger},
+          chosen_folders: None, or with [library] folders / exclude_folders set
+              {folders, exclude_folders, not_found: [configured folders that are not there]},
           assets: {active, pending, missing, error, total},
           last_scan: {run_id, started_at, finished_at, status} | None,
           stale_hours: float | None,          # since last completed scan
@@ -23,6 +25,13 @@ CONTRACT:
           },
           errors: [{rel_path, error}] (first 20) + count,
         }
+
+    folders_not_found(cfg) -> list[str]
+        The [library] folders and exclude_folders that are not there (renamed, mistyped
+        or not mounted).
+
+    folders_note(cfg) -> str | None
+        "folder not found: a, b", or None.
 
     staleness_note(conn) -> str | None
         One line for search headers when the last completed scan is older than
@@ -115,6 +124,22 @@ def _model_progress(cfg: Config, conn: sqlite3.Connection, active: int) -> dict:
     }
 
 
+def folders_not_found(cfg: Config) -> list[str]:
+    return [d for d in cfg.folders + cfg.exclude_folders if not cfg.abs_path(d).is_dir()]
+
+
+def folders_note(cfg: Config) -> str | None:
+    lost = folders_not_found(cfg)
+    return f"folder not found: {', '.join(lost)}" if lost else None
+
+
+def _chosen_folders(cfg: Config) -> dict | None:
+    if not cfg.folders and not cfg.exclude_folders:
+        return None
+    return {"folders": cfg.folders, "exclude_folders": cfg.exclude_folders,
+            "not_found": folders_not_found(cfg)}
+
+
 def catalog_status(cfg: Config, conn: sqlite3.Connection) -> dict:
     counts = {s: 0 for s in ("active", "pending", "missing", "error")}
     for status, n in conn.execute("SELECT status, count(*) FROM assets GROUP BY status"):
@@ -171,6 +196,7 @@ def catalog_status(cfg: Config, conn: sqlite3.Connection) -> dict:
     return {
         "library_root": db.get_meta(conn, "library_root") or str(cfg.library_root),
         "schema_versions": {"catalog": db.schema_version(conn), "ledger": ledger_version},
+        "chosen_folders": _chosen_folders(cfg),
         "assets": counts,
         "last_scan": (
             {"run_id": last["id"], "started_at": last["started_at"],

@@ -677,6 +677,12 @@ def _staleness_note(conn: sqlite3.Connection) -> str | None:
         return None
 
 
+def _folders_note(cfg: Config) -> str | None:
+    from foley import status
+
+    return status.folders_note(cfg)
+
+
 def _norm_folder(value: str | None) -> str:
     return (value or "").replace("\\", "/").strip().strip("/")
 
@@ -880,7 +886,8 @@ class BrowseApp:
         return {
             "library_root": db.get_meta(conn, "library_root") or str(self.cfg.library_root),
             "assets": counts,
-            "note": _staleness_note(conn),
+            "note": "; ".join(filter(None, (_staleness_note(conn), _folders_note(self.cfg))))
+                    or None,
             "has_tags": has("tags"),
             "has_embeddings": has("embeddings"),
             "shortlist_count": len(self.shortlist.current()[1]),

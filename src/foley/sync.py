@@ -66,7 +66,12 @@ CONTRACT:
         MASS_MISSING_FRACTION (10%) of active assets and at least MASS_MISSING_MIN (50)
         files missing (or every file) unless allow_mass_missing=True, and when the root
         becomes unreachable or MAX_CONSECUTIVE_READ_ERRORS reads fail in a row during
-        analysis. A failed read of a file that was analyzed before records the error
+        analysis. With [library] folders / exclude_folders, assets outside them are
+        marked missing like removed files (analysis kept, so choosing the folder again
+        brings them back without re-analysis) and do not count for the guards; a chosen
+        folder that cannot be found is an error, nothing under it is marked missing, and
+        if none can be found the run raises LibraryUnavailable.
+        A failed read of a file that was analyzed before records the error
         text/count but keeps the asset's status (it stays searchable).
         `workers`: analysis processes. None = auto (default_workers():
         min(cpu_count - 2, 8), at least 1; small runs stay in-process); 1 = in-process
@@ -133,7 +138,7 @@ import xxhash
 
 from foley import captions, decode, features, loudness, scan, search
 from foley.catalog import db
-from foley.config import Config, check_data_dir, clap_checkpoints
+from foley.config import Config, check_data_dir, clap_checkpoints, in_library, path_key
 from foley.models import clap as clap_models
 from foley.models import panns, prep
 
@@ -496,7 +501,10 @@ def _fmt_duration(seconds: float) -> str:
 
 
 def _under(rel_path: str, dirs: list[str]) -> bool:
-    return any(rel_path == d or rel_path.startswith(d + "/") for d in dirs)
+    if not dirs:
+        return False
+    parts = path_key(rel_path)
+    return any(parts[: len(k)] == k for k in map(path_key, dirs))
 
 
 def run_index(
@@ -595,7 +603,18 @@ def _sync(cfg, conn, summary: RunSummary, requested, force, prog: _Progress,
         prog.say(f"  error: {rel}: {reason}")
     if "." in error_dirs:
         raise LibraryUnavailable(f"cannot list the library root {cfg.library_root}")
+    chosen_lost = [p for p, why in result.errors if why == scan.FOLDER_NOT_FOUND]
+    if chosen_lost and not result.audio and all(
+        _under(d, chosen_lost) for d in cfg.folders if in_library(cfg, d)
+    ):
+        raise LibraryUnavailable(
+            f"none of the [library] folders can be found under {cfg.library_root}: "
+            f"{', '.join(chosen_lost)}"
+        )
     summary.errors += len(result.errors)
+    for rel in cfg.exclude_folders:  # a typo here would quietly leave nothing out
+        if not cfg.abs_path(rel).is_dir():
+            prog.say(f"  note: excluded folder not found: {rel}")
 
     rows = conn.execute(
         "SELECT id, rel_path, size_bytes, mtime_ns, content_hash, status, indexed_at "
@@ -605,12 +624,14 @@ def _sync(cfg, conn, summary: RunSummary, requested, force, prog: _Progress,
     stage_map: dict[int, dict[str, str]] = {}
     for r in conn.execute("SELECT asset_id, stage, version FROM asset_stages"):
         stage_map.setdefault(r[0], {})[r[1]] = r[2]
-    if not result.audio and not allow_mass_missing and any(
-        r["status"] != "missing" for r in rows
-    ):
+    # Files of folders that are no longer chosen: they go `missing` like any other, but
+    # that is the configuration's doing, so the guards below do not count them.
+    left_out = {r["id"] for r in rows if not in_library(cfg, r["rel_path"])}
+    kept = sum(r["status"] != "missing" and r["id"] not in left_out for r in rows)
+    if not result.audio and not allow_mass_missing and kept:
         raise LibraryUnavailable(
             f"{cfg.library_root} lists no audio files but the catalog has "
-            f"{sum(r['status'] != 'missing' for r in rows)}; refusing to mark everything "
+            f"{kept}; refusing to mark everything "
             "missing (is the share mounted?). If the files really are gone, run "
             "`foley index --allow-mass-missing`."
         )
@@ -666,11 +687,12 @@ def _sync(cfg, conn, summary: RunSummary, requested, force, prog: _Progress,
         renamed_paths = {f.rel_path for _, f in renamed}
         gone = [r for r in gone if r["id"] not in renamed_ids]
         new_files = [f for f in new_files if f.rel_path not in renamed_paths]
-    active = sum(r["status"] == "active" for r in rows)
-    if (not allow_mass_missing and len(gone) >= MASS_MISSING_MIN
-            and len(gone) > MASS_MISSING_FRACTION * active):
+    active = sum(r["status"] == "active" and r["id"] not in left_out for r in rows)
+    lost = sum(r["id"] not in left_out for r in gone)
+    if (not allow_mass_missing and lost >= MASS_MISSING_MIN
+            and lost > MASS_MISSING_FRACTION * active):
         raise LibraryUnavailable(
-            f"this scan would mark {len(gone)} of {active} active files missing "
+            f"this scan would mark {lost} of {active} active files missing "
             f"(more than {MASS_MISSING_FRACTION:.0%}); refusing in case the share is only "
             "partly visible. Nothing was changed. If the files really were removed or "
             "moved, run `foley index --allow-mass-missing`."
@@ -795,7 +817,10 @@ def _sync(cfg, conn, summary: RunSummary, requested, force, prog: _Progress,
         f"scanned {summary.scanned} audio files in {time.monotonic() - t0:.1f}s: "
         f"{summary.added} new, {summary.changed} changed, "
         + (f"{len(renamed)} moved (renamed, no reads), " if renamed else "")
-        + f"{summary.missing} missing, {summary.settling} settling, "
+        + f"{summary.missing} missing, "
+        + (f"({len(gone) - lost} of them in folders no longer chosen), "
+           if len(gone) > lost else "")
+        + f"{summary.settling} settling, "
         f"{summary.archives} archives; "
         + (f"{sidecars_read} sidecars read; " if sidecars_read else "")
         + f"{len(work)} to analyze"

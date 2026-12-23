@@ -44,7 +44,7 @@ One row per audio file seen in the library.
 | `license` | TEXT | Relative path of the nearest license file above the asset |
 | `source_metadata` | TEXT (JSON) | Keys present when found: `bext`, `ixml`, `info`, `tags`, `ucs` |
 | `first_seen`, `last_seen`, `missing_since`, `indexed_at` | TEXT | |
-| `status` | TEXT | `pending` (not yet analyzed), `active`, `missing` (gone from the library), `error` |
+| `status` | TEXT | `pending` (not yet analyzed), `active`, `missing` (gone from the library, or its folder no longer chosen in `foley.toml`), `error` |
 | `error`, `error_count` | TEXT, INTEGER | Last analysis failure |
 
 Most consumers want `WHERE status = 'active'`.

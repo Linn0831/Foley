@@ -3,6 +3,7 @@
 CONTRACT:
 
     METADATA_VERSION: str
+    FOLDER_NOT_FOUND: str     # the errors reason for a [library] folder that is not there
 
     @dataclass ScannedFile: rel_path (posix, relative to root), size_bytes, mtime_ns, ext (lower),
                             sidecar: ScannedFile | None (audio only: the <stem>.json in the
@@ -16,7 +17,9 @@ CONTRACT:
         archives = config.ARCHIVE_EXTENSIONS, matched case-insensitively. A .json file
         is only ever an audio file's sidecar. Everything else is ignored. Skips
         hidden/system entries and never descends into the quarantine folder. Unreadable
-        directories become errors, not crashes.
+        directories become errors, not crashes. With [library] folders the walk starts
+        at each chosen folder, so the rest of the root is never listed; a chosen folder
+        that is not there is an error too. Excluded folders are not descended into.
 
     classify_path(cfg, rel_path) -> tuple[str | None, str | None]   # (pack, category_path)
         Under a pack root: packs/<pack>/<a>/<b>/f.wav -> ("<pack>", "<a>/<b>").
@@ -72,9 +75,16 @@ from functools import lru_cache
 from importlib import resources
 from pathlib import PurePosixPath
 
-from foley.config import ARCHIVE_EXTENSIONS, AUDIO_EXTENSIONS, Config
+from foley.config import (
+    ARCHIVE_EXTENSIONS,
+    AUDIO_EXTENSIONS,
+    Config,
+    in_library,
+    path_key,
+)
 
 METADATA_VERSION = "1"
+FOLDER_NOT_FOUND = "chosen folder not found"
 
 SIDECAR_EXT = ".json"
 SIDECAR_MAX_BYTES = 256 * 1024
@@ -125,6 +135,32 @@ def _is_hidden(entry: os.DirEntry) -> bool:
     return bool(attrs & _HIDDEN_ATTRS)
 
 
+def _disk_spelling(root: str, rel: str) -> str:
+    """`rel` with the letter case the filesystem has (it matters on Windows, where a
+    configured folder is found however it is typed)."""
+    parts = rel.split("/")
+    real = os.path.realpath(os.path.join(root, *parts)).replace("\\", "/").split("/")
+    tail = real[-len(parts):]
+    same = [p.casefold() for p in tail] == [p.casefold() for p in parts]
+    return "/".join(tail) if same else rel
+
+
+def _start_folders(cfg: Config, root: str, errors: list) -> list[str]:
+    """Where the walk begins: the root, or each chosen folder that can be found."""
+    if not cfg.folders:
+        return [""]
+    chosen: dict[tuple, str] = {}
+    for rel in sorted(cfg.folders, key=lambda d: len(path_key(d))):  # parents first
+        key = path_key(rel)
+        if not in_library(cfg, rel) or any(key[: len(k)] == k for k in chosen):
+            continue  # left out, or inside another chosen folder
+        if os.path.isdir(os.path.join(root, *rel.split("/"))):
+            chosen[key] = _disk_spelling(root, rel)
+        else:
+            errors.append((rel, FOLDER_NOT_FOUND))
+    return list(chosen.values())
+
+
 def scan_library(cfg: Config) -> ScanResult:
     result = ScanResult()
     root = os.fspath(cfg.library_root)
@@ -132,7 +168,7 @@ def scan_library(cfg: Config) -> ScanResult:
     _LICENSE_CACHE.clear()
     root_key = _norm(root)
 
-    stack: list[str] = [""]  # rel dirs, posix
+    stack: list[str] = _start_folders(cfg, root, result.errors)  # rel dirs, posix
     while stack:
         rel_dir = stack.pop()
         abs_dir = os.path.join(root, *rel_dir.split("/")) if rel_dir else root
@@ -153,7 +189,8 @@ def scan_library(cfg: Config) -> ScanResult:
                     continue
                 rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
                 if entry.is_dir(follow_symlinks=False):
-                    stack.append(rel)
+                    if not cfg.exclude_folders or in_library(cfg, rel):
+                        stack.append(rel)
                     continue
                 if not entry.is_file():
                     continue

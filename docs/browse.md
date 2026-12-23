@@ -16,7 +16,7 @@ It works offline: no CDN, no build step, fonts bundled (Michroma, Barlow and Jet
 ## The window
 
 - **Top bar:** the number of active sounds, the loudness-match target, the library root, and the **Scans** indicator (last scan, next scheduled one). The gear button holds display settings and `?` lists the shortcuts.
-- **Library (left):** the **Shortlist** (your stars), the **Test set** (when `[eval] testset` is set), **All sounds** and the folder tree with recursive counts.
+- **Library (left):** the **Shortlist** (your stars), the **Test set** (when `[eval] testset` is set), **All sounds** and the folder tree with recursive counts (only the [chosen folders](configuration.md#choosing-folders), when there are any).
 - **Results (middle):** search box, sort, and filters for duration, loudness, maximum attack, SFX/music, file type and starred. Each row shows the name, format, the top AudioSet tags, the caption, duration, a loudness bar with LUFS, and true peak. In a search, a meter and number show how well each file matches.
 - **Analysis (right):** status and format, the folder path with **Copy**, the spectral overview image (with a playhead), a loudness gauge (integrated LUFS, short-term max, true peak, gain to the target), caption, tags with scores, **Similar sounds**, your shortlist note, readouts and band energy, and collapsible sections for licence, exact duplicates, ledger history, embedded metadata and the raw catalog record.
 - **Transport (bottom):** play/pause, restart and stop, a zoomable waveform you can click or drag to seek, **Loop**, **Autoplay** (play each sound as you select it), **Match loudness** with its gain readout, and master volume.

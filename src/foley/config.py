@@ -15,6 +15,12 @@ folder paths) -> cfg.mcp_project_roots, the only folders `import_to_project` may
 under when called through that endpoint. in_project_roots(cfg, path) -> bool tells whether
 a path lies in (or is) one of them, comparing real, case-normalized paths.
 
+[library] folders and exclude_folders (lists of library-relative folders, default empty)
+-> cfg.folders / cfg.exclude_folders: which part of the root is the library. With folders
+set, only those (and their subfolders) belong to it; exclude_folders are left out, also
+inside a chosen one. in_library(cfg, rel_path) -> bool answers that for one path, matching
+whole path segments, case-insensitively where the filesystem usually is (Windows).
+
 [library] no_redistribute (list of library-relative folders, default empty) ->
 cfg.no_redistribute: files whose licence allows use only inside a product, never
 distribution on their own (for example sound-effect services whose terms forbid passing
@@ -31,7 +37,7 @@ import os
 import re
 import tomllib
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 AUDIO_EXTENSIONS = frozenset({".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff"})
 ARCHIVE_EXTENSIONS = frozenset({".zip", ".rar", ".7z"})
@@ -55,6 +61,8 @@ class Config:
     data_dir: Path = field(default_factory=default_data_dir)
     pack_roots: list[str] = field(default_factory=lambda: ["packs"])
     settle_minutes: float = 10.0
+    folders: list[str] = field(default_factory=list)  # [library] folders: empty = all
+    exclude_folders: list[str] = field(default_factory=list)  # [library] exclude_folders
     no_redistribute: list[str] = field(default_factory=list)
     prune_missing_days: float = 30.0
     quarantine_root: Path | None = None
@@ -142,6 +150,23 @@ def _bool(value, key: str) -> bool:
     return value
 
 
+def _folders(value, key: str) -> list[str]:
+    """Library-relative folders in catalog form (forward slashes, no leading "./")."""
+    if not isinstance(value, list) or not all(isinstance(d, str) for d in value):
+        raise ConfigError(f"{key} must be a list of library-relative folder paths")
+    out = []
+    for text in value:
+        folder = text.strip().replace("\\", "/")
+        parts = [p for p in folder.split("/") if p not in ("", ".")]
+        if not parts or ".." in parts or folder.startswith("/") or PureWindowsPath(folder).drive:
+            raise ConfigError(
+                f"{key}: {text!r} is not a folder inside the library; give it relative to "
+                'library.root, such as "sfx/impacts"'
+            )
+        out.append("/".join(parts))
+    return list(dict.fromkeys(out))
+
+
 def from_dict(data: dict, source: Path | None = None) -> Config:
     library = data.get("library", {})
     storage = data.get("storage", {})
@@ -158,6 +183,11 @@ def from_dict(data: dict, source: Path | None = None) -> Config:
         cfg.data_dir = Path(storage["data_dir"])
     cfg.pack_roots = list(library.get("pack_roots", cfg.pack_roots))
     cfg.settle_minutes = float(library.get("settle_minutes", cfg.settle_minutes))
+    cfg.folders = _folders(library.get("folders", []), "library.folders")
+    cfg.exclude_folders = _folders(library.get("exclude_folders", []),
+                                   "library.exclude_folders")
+    if cfg.folders and not any(in_library(cfg, d) for d in cfg.folders):
+        raise ConfigError("library.exclude_folders leaves out every one of library.folders")
     no_redist = library.get("no_redistribute", [])
     if not isinstance(no_redist, list) or not all(
             isinstance(d, str) and d.strip() for d in no_redist):
@@ -259,6 +289,26 @@ def _segments(rel_path: str) -> list[str]:
     return [p.casefold() for p in rel_path.replace("\\", "/").split("/") if p and p != "."]
 
 
+def path_key(rel_path: str) -> tuple[str, ...]:
+    """A library-relative path as compared with [library] folders: its segments, case
+    folded on Windows only."""
+    parts = rel_path.replace("\\", "/").split("/")
+    return tuple(os.path.normcase(p) for p in parts if p and p != ".")
+
+
+def in_library(cfg: Config, rel_path: str) -> bool:
+    """Whether `rel_path` (a file or folder) belongs to the library: in (or under) one of
+    [library] folders when any are set, and not in (or under) one of exclude_folders."""
+    if not cfg.folders and not cfg.exclude_folders:
+        return True
+    parts = path_key(rel_path)
+
+    def under(folders: list[str]) -> bool:
+        return any(parts[: len(k)] == k for k in map(path_key, folders))
+
+    return (not cfg.folders or under(cfg.folders)) and not under(cfg.exclude_folders)
+
+
 def redistributable(cfg: Config, rel_path: str) -> bool:
     """False when `rel_path` lies in (or under) one of [library] no_redistribute."""
     parts = _segments(rel_path)
@@ -276,13 +326,22 @@ def _inside(child: Path, parent: Path) -> bool:
 
 
 def check_data_dir(cfg: Config) -> None:
-    """Refuse a data_dir (catalog, ledger, image cache) inside the library root: Foley
-    never writes to the library."""
-    if _inside(cfg.data_dir, cfg.library_root):
-        raise ConfigError(
-            f"storage.data_dir ({cfg.data_dir}) is inside library.root ({cfg.library_root}); "
-            "put the catalog on local disk outside the library"
-        )
+    """Refuse a data_dir (catalog, ledger, image cache) inside the library: Foley never
+    writes to it. The library is the root, or the part of it that [library] folders and
+    exclude_folders leave: with a whole drive as the root, the data_dir may sit on that
+    drive beside the chosen folders (never in one, never around one)."""
+    if not _inside(cfg.data_dir, cfg.library_root):
+        return
+    if cfg.folders or cfg.exclude_folders:
+        rel = os.path.relpath(os.path.realpath(cfg.data_dir),
+                              os.path.realpath(cfg.library_root))
+        holds = any(_inside(cfg.abs_path(d), cfg.data_dir) for d in cfg.folders)
+        if rel != "." and not holds and not in_library(cfg, rel):
+            return
+    raise ConfigError(
+        f"storage.data_dir ({cfg.data_dir}) is inside library.root ({cfg.library_root}); "
+        "put the catalog on local disk outside the library"
+    )
 
 
 def find_config_file(explicit: str | Path | None = None) -> Path:
