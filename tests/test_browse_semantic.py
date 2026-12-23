@@ -145,6 +145,15 @@ def test_similar_endpoint(env):
     call(server, "/api/similar/999999", expect=404)
 
 
+def test_similar_keeps_to_several_folders(env):
+    _, server, ids = env
+    src = ids["sfx/impacts/Metal_Hit_03.wav"]
+    query = urlencode([("folder", "sfx/dog"), ("folder", "music")])
+    paths = [r["path"] for r in call(server, f"/api/similar/{src}?{query}")["results"]]
+    assert "music/Battle Loop.mp3" in paths and "sfx/dog/Dog_Bark_01.wav" in paths
+    assert all(p.startswith(("sfx/dog/", "music/")) for p in paths)
+
+
 # ----------------------------------------------------------------------------- test set
 
 

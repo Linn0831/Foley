@@ -330,6 +330,15 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .tree-row[aria-current="true"] { background: linear-gradient(90deg, rgba(95, 212, 255, .18), rgba(95, 212, 255, .02)); color: var(--ink-hi); }
 .tree-row[aria-current="true"]::before { content: ""; position: absolute; left: 0; top: 3px; bottom: 3px; width: 2px; background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
 .tree-row[aria-current="true"] .tree-count { color: var(--cyan); }
+.tree-row.covered { background: rgba(95, 212, 255, .06); color: var(--ink); }
+.tree-scroll { user-select: none; } /* Shift+click chooses rows, not text */
+.folders-chosen {
+  flex: none; display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 6px; cursor: pointer;
+  border: 1px solid rgba(95, 212, 255, .5); background: var(--cyan-soft); color: var(--ink-hi); font: 11px var(--mono);
+}
+.folders-chosen:hover { border-color: var(--cyan); }
+.folders-chosen.hidden { display: none; }
+.folders-chosen b { color: var(--cyan); font-weight: 500; }
 .tree-loading, .tree-error { padding: 4px 8px 4px 24px; color: var(--faint); font-size: 12.5px; }
 .tree-error { color: var(--danger-text); }
 .tree-error button { margin-left: 6px; }

@@ -148,7 +148,8 @@ CONTRACT:
                                   mcp_http.MAX_BODY_BYTES -> 413. Each tools/call is logged
                                   (tool name and client address).
 
-    LISTING (/api/list): params folder, q, min_duration, max_duration, min_lufs, max_lufs,
+    LISTING (/api/list): params folder (repeatable: the sounds in any of them; a folder
+        inside another one adds nothing), q, min_duration, max_duration, min_lufs, max_lufs,
         max_attack, is_music (1 = music, 0 = not known to be music: 0 or untagged), ext
         ("wav" or ".wav", comma-separated for several), starred=1, sort (relevance | name |
         -name | duration | -duration | lufs | -lufs | path; relevance needs q, default
@@ -1048,7 +1049,7 @@ class BrowseApp:
         from foley import search
 
         restrict = [e.id for e in snap.entries if pred(e)] if p.has_filters() else None
-        r = search.ranking(conn, text, search.SearchFilters(folder=p.folder or None),
+        r = search.ranking(conn, text, search.SearchFilters(folder=p.folder),
                            limit=SEARCH_CANDIDATES, settings=self.search_settings(),
                            restrict=restrict)
         matches = self._collapse(snap, ((h.id, round(h.score, 3), h.similarity) for h in r.hits),
@@ -1088,7 +1089,7 @@ class BrowseApp:
             restrict = [e.id for e in snap.entries if pred(e)] if p.has_filters() else None
             try:
                 sim = search.similar_ranking(
-                    conn, aid, search.SearchFilters(folder=p.folder or None),
+                    conn, aid, search.SearchFilters(folder=p.folder),
                     limit=SIMILAR_CANDIDATES, settings=self.search_settings(),
                     restrict=restrict)
             except LookupError as e:
@@ -1417,7 +1418,13 @@ class _ListParams:
             values = qs.get(name)
             return values[-1].strip() if values else ""
 
-        self.folder = _norm_folder(one("folder"))
+        # `folder` may repeat: the union of the folders. One inside another adds nothing.
+        folders = sorted({f for f in map(_norm_folder, qs.get("folder", [])) if f})
+        self.folders = tuple(
+            f for f in folders if not any(f.startswith(o + "/") for o in folders)
+        )
+        # One folder is applied in SQL (SearchFilters.folder), several through `restrict`.
+        self.folder = self.folders[0] if len(self.folders) == 1 else None
         self.q = one("q")
         self.bounds: list[tuple[str, str, float]] = []
         for name, (attr, op) in self._FLOATS.items():
@@ -1461,17 +1468,18 @@ class _ListParams:
             raise _HTTPError(400, f"bad value for {name}: {raw!r}") from e
 
     def filter_key(self) -> tuple:
-        return (self.folder, tuple(self.bounds), self.is_music, self.exts, self.starred)
+        return (self.folders, tuple(self.bounds), self.is_music, self.exts, self.starred)
 
     def has_filters(self) -> bool:
-        """Any filter besides the folder (which SearchFilters.folder applies in SQL)."""
-        return bool(self.bounds or self.is_music is not None or self.exts or self.starred)
+        """Any filter besides a single folder (SearchFilters.folder applies that one)."""
+        return bool(self.bounds or self.is_music is not None or self.exts or self.starred
+                    or len(self.folders) > 1)
 
     def predicate(self, starred: frozenset):
         checks = []
-        if self.folder:
-            prefix = self.folder + "/"
-            checks.append(lambda e: e.path.startswith(prefix))
+        if self.folders:
+            prefixes = tuple(f + "/" for f in self.folders)
+            checks.append(lambda e: e.path.startswith(prefixes))
         checks += [_bound_check(attr, op, value) for attr, op, value in self.bounds]
         if self.is_music is True:
             checks.append(lambda e: e.is_music == 1)

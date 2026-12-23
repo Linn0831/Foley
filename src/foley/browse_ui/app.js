@@ -125,7 +125,7 @@ const withQuery = (url, q) => url + (url.includes('?') ? '&' : '?') + q;
 
 const PREF_KEY = 'foley.browse.prefs.v1';
 const prefs = {
-  autoplay: true, loop: false, match: true, volume: 80, folder: '', view: 'folder', fit: false,
+  autoplay: true, loop: false, match: true, volume: 80, folders: null, folder: '', view: 'folder', fit: false,
   treeW: null, detailW: null, testIndex: -1, testText: '',
   hud: true, density: 'comfortable', acc: {}, // display: HUD decoration, row density, open detail sections
 };
@@ -185,7 +185,8 @@ async function copyText(text, label = 'Copied') {
 const state = {
   status: null,
   view: prefs.view === 'shortlist' ? 'shortlist' : 'folder',
-  folder: typeof prefs.folder === 'string' ? prefs.folder : '',
+  // The chosen folders (none = all sounds). `folder` in prefs is what older pages saved.
+  folders: (Array.isArray(prefs.folders) ? prefs.folders : [prefs.folder]).filter((f) => typeof f === 'string' && f),
   q: '',
   sort: '',
   filters: { min_duration: '', max_duration: '', min_lufs: '', max_lufs: '', max_attack: '', is_music: '', ext: '', starred: false },
@@ -293,6 +294,7 @@ async function refreshShortlist() {
 
 const tree = {
   nodes: new Map(), // path -> {li, toggle, row, ul, loaded, expanded, loading}
+  anchor: '', // the row a Shift+click starts from
   root: $('tree'),
 
   async fetch(path) {
@@ -307,9 +309,27 @@ const tree = {
     const li = h('li', { class: 'tree-node' }, h('div', { class: 'tree-line' }, toggle, row), ul);
     const node = { li, toggle, row, ul, loaded: false, expanded: false, loading: null, path: f.path };
     toggle.addEventListener('click', () => this.toggle(node));
-    row.addEventListener('click', () => { setFolder(f.path); this.expand(node); });
+    row.addEventListener('click', (e) => this.pick(node, e));
     this.nodes.set(f.path, node);
     return li;
+  },
+
+  // Click: this folder. Ctrl: add it or take it away. Shift: the visible rows from the
+  // last one clicked to this one. Enter on a focused row does the same.
+  pick(node, e) {
+    const add = e.ctrlKey || e.metaKey;
+    if (e.shiftKey) {
+      const rows = [...this.root.querySelectorAll('.tree-row')].filter((r) => r.offsetParent).map((r) => r.dataset.path);
+      const to = rows.indexOf(node.path);
+      const at = rows.indexOf(this.anchor);
+      const from = at < 0 ? to : at;
+      const range = rows.slice(Math.min(from, to), Math.max(from, to) + 1);
+      setFolders(add ? [...state.folders, ...range] : range);
+      return;
+    }
+    this.anchor = node.path;
+    if (!add) { setFolders([node.path]); this.expand(node); return; }
+    setFolders(state.folders.includes(node.path) ? state.folders.filter((p) => p !== node.path) : [...state.folders, node.path]);
   },
 
   fill(ul, folders, parentPath) {
@@ -429,23 +449,43 @@ const tree = {
   },
 
   markCurrent() {
-    const cur = state.view === 'folder' ? state.folder : null;
-    for (const [p, n] of this.nodes) n.row.setAttribute('aria-current', p === cur ? 'true' : 'false');
-    $('root-btn').setAttribute('aria-current', state.view === 'folder' && state.folder === '' ? 'true' : 'false');
+    const show = state.view !== 'shortlist'; // the shortlist is not narrowed by folders
+    const chosen = chosenFolders();
+    for (const [p, n] of this.nodes) {
+      const picked = show && state.folders.includes(p);
+      n.row.setAttribute('aria-current', picked ? 'true' : 'false');
+      n.row.classList.toggle('covered', show && !picked && chosen.some((f) => p.startsWith(f + '/')));
+    }
+    $('root-btn').setAttribute('aria-current', state.view === 'folder' && !state.folders.length ? 'true' : 'false');
     $('shortlist-btn').setAttribute('aria-current', state.view === 'shortlist' ? 'true' : 'false');
+    // How many are chosen, whenever the highlighted row alone does not say it.
+    const badge = $('folders-chosen');
+    badge.classList.toggle('hidden', !chosen.length || (chosen.length === 1 && state.view === 'folder'));
+    badge.querySelector('span').textContent = `${fmtInt(chosen.length)} chosen`;
+    badge.title = `${chosen.join('\n')}\n\nShow all folders (A)`;
   },
 };
 
-function setFolder(path) {
+// The chosen folders without those inside another chosen one, which add nothing.
+function chosenFolders() {
+  return state.folders.filter((f) => !state.folders.some((o) => f.startsWith(o + '/')));
+}
+
+function setFolders(folders) {
   state.view = 'folder';
   state.similar = null;
-  state.folder = path;
-  prefs.folder = path;
+  state.folders = [...new Set(folders.filter(Boolean))];
+  prefs.folders = state.folders;
   prefs.view = 'folder';
   savePrefs();
   tree.markCurrent();
   renderCrumbs();
   list.reload();
+  detail.reloadSimilar();
+}
+function setFolder(path) {
+  tree.anchor = path;
+  setFolders(path ? [path] : []);
 }
 function setShortlistView() {
   state.view = 'shortlist';
@@ -480,7 +520,7 @@ function findSimilar(id) {
   const d = detail.data && detail.data.id === id ? detail.data : null;
   const row = d || (detail.id === id ? detail.row : null);
   const path = row ? row.path : '';
-  const back = state.view === 'similar' && state.similar ? state.similar.back : { view: state.view, folder: state.folder, q: state.q };
+  const back = state.view === 'similar' && state.similar ? state.similar.back : { view: state.view, q: state.q };
   state.similar = { id, name: path ? basename(path) : `#${id}`, path, back };
   state.view = 'similar';
   state.q = '';
@@ -498,7 +538,7 @@ function leaveSimilar() {
   if (b) { state.q = b.q || ''; qInput.value = state.q; }
   syncFilterUI();
   if (b && b.view === 'shortlist') setShortlistView();
-  else { setFolder(b ? b.folder : state.folder); tree.revealPath(state.folder).catch(() => {}); }
+  else { setFolders(state.folders); tree.revealPath(chosenFolders()[0]).catch(() => {}); }
 }
 
 function renderCrumbs() {
@@ -508,19 +548,29 @@ function renderCrumbs() {
   if (state.view === 'similar' && state.similar) {
     const sim = state.similar;
     const b = sim.back || {};
-    const where = b.view === 'shortlist' ? 'Shortlist' : b.folder ? basename(b.folder) : 'Library';
+    const chosen = chosenFolders();
+    const where = b.view === 'shortlist' ? 'Shortlist' : foldersLabel(chosen) || 'Library';
     c.replaceChildren(
       h('button', { type: 'button', class: 'crumb-back', title: `Back to ${where}`, onclick: () => leaveSimilar() }, '‹ ', where),
       h('span', { class: 'crumb-sep', 'aria-hidden': 'true', text: '/' }),
       h('span', { class: 'crumb-current', 'aria-current': 'page' }, h('span', { class: 'crumb-label', text: 'Similar to' }), ' ',
-        h('button', { type: 'button', class: 'crumb-src', title: `Open ${sim.path || sim.name}`, text: sim.name, onclick: () => openAsset(sim.id, null, { play: prefs.autoplay, fromDupe: true }) })));
+        h('button', { type: 'button', class: 'crumb-src', title: `Open ${sim.path || sim.name}`, text: sim.name, onclick: () => openAsset(sim.id, null, { play: prefs.autoplay, fromDupe: true }) }),
+        chosen.length ? h('span', { class: 'crumb-label', title: chosen.join('\n'), text: ` in ${foldersLabel(chosen)}` }) : null));
   } else if (state.view === 'shortlist') {
     c.replaceChildren(h('button', { type: 'button', text: 'Library', onclick: () => setFolder('') }),
       h('span', { class: 'crumb-sep', 'aria-hidden': 'true', text: '/' }),
       h('span', { class: 'crumb-current', text: 'Shortlist' }));
+  } else if (chosenFolders().length > 1) {
+    const chosen = chosenFolders();
+    c.replaceChildren(h('button', { type: 'button', text: 'Library', onclick: () => setFolder('') }),
+      h('span', { class: 'crumb-sep', 'aria-hidden': 'true', text: '/' }),
+      h('span', { class: 'crumb-current', 'aria-current': 'page', title: chosen.join('\n'), text: foldersLabel(chosen) }));
   } else {
-    c.replaceChildren(...crumbButtons(state.folder, (p) => { setFolder(p); tree.revealPath(p); }));
+    c.replaceChildren(...crumbButtons(chosenFolders()[0] || '', (p) => { setFolder(p); tree.revealPath(p); }));
   }
+}
+function foldersLabel(folders) {
+  return folders.length > 1 ? `${folders.length} folders` : folders.length ? basename(folders[0]) : '';
 }
 
 // ------------------------------------------------------------------ filters / search / sort
@@ -539,7 +589,7 @@ function effectiveSort() {
 
 function listParams() {
   const p = new URLSearchParams();
-  p.set('folder', state.view === 'folder' ? state.folder : '');
+  if (state.view !== 'shortlist') for (const f of chosenFolders()) p.append('folder', f);
   if (state.q && state.view !== 'similar') p.set('q', state.q);
   const f = state.filters;
   for (const k of ['min_duration', 'max_duration', 'min_lufs', 'max_lufs', 'max_attack']) {
@@ -916,10 +966,12 @@ const list = {
         kids.push(h('p', { class: 'state-title', text: 'Your shortlist is empty' }), h('p', { text: 'Press S or click the star on any sound to keep it here.' }));
       } else {
         kids.push(h('p', { class: 'state-title', text: 'No sounds match' }));
-        const where = state.view === 'shortlist' ? 'your shortlist' : state.folder ? `“${basename(state.folder)}”` : 'the library';
+        const chosen = state.view === 'shortlist' ? [] : chosenFolders();
+        const where = state.view === 'shortlist' ? 'your shortlist'
+          : chosen.length > 1 ? `the ${chosen.length} chosen folders` : chosen.length ? `“${basename(chosen[0])}”` : 'the library';
         kids.push(h('p', { text: state.q ? `Nothing for “${state.q}” in ${where}${filtersActive() ? ' with these filters' : ''}.` : `Nothing in ${where}${filtersActive() ? ' with these filters' : ''}.` }));
         const btns = h('div', { class: 'state-btns' });
-        if (state.view === 'folder' && state.folder && state.q) btns.append(h('button', { type: 'button', class: 'btn', text: 'Search the whole library', onclick: () => { setFolder(''); } }));
+        if (state.view === 'folder' && chosen.length && state.q) btns.append(h('button', { type: 'button', class: 'btn', text: 'Search the whole library', onclick: () => { setFolder(''); } }));
         if (filtersActive()) btns.append(h('button', { type: 'button', class: 'btn', text: 'Clear filters', onclick: () => $('f-reset').click() }));
         if (btns.childElementCount) kids.push(btns);
       }
@@ -1676,6 +1728,7 @@ const detail = {
   peaksCtrl: null,
   token: 0,
   loadTimer: 0,
+  similarTurn: 0,
   noteSaved: '',
 
   init() {
@@ -1812,12 +1865,20 @@ const detail = {
       box.replaceChildren(h('li', { class: 'empty-line', text: 'Similar sounds appear once CLAP embeddings are computed (foley index).' }));
       return;
     }
-    api(`/api/similar/${id}?limit=${SIMILAR_N}`, { signal })
-      .then((r) => { if (token === this.token) this.renderSimilar(r); })
+    const p = new URLSearchParams({ limit: SIMILAR_N });
+    for (const f of chosenFolders()) p.append('folder', f);
+    const turn = ++this.similarTurn; // only the latest choice of folders may answer
+    api(`/api/similar/${id}?${p}`, { signal })
+      .then((r) => { if (token === this.token && turn === this.similarTurn) this.renderSimilar(r); })
       .catch((e) => {
-        if (isAbort(e) || token !== this.token) return;
+        if (isAbort(e) || token !== this.token || turn !== this.similarTurn) return;
         box.replaceChildren(h('li', { class: 'empty-line', text: `Couldn't load similar sounds: ${e.message}` }));
       });
+  },
+
+  // The chosen folders changed: the list at the right keeps to them too.
+  reloadSimilar() {
+    if (this.id != null && this.ctrl) this.loadSimilar(this.id, this.token, this.ctrl.signal);
   },
 
   renderSimilar(r) {
@@ -2331,6 +2392,7 @@ function wireTransport() {
   });
   $('shortlist-btn').addEventListener('click', () => setShortlistView());
   $('root-btn').addEventListener('click', () => setFolder(''));
+  $('folders-chosen').addEventListener('click', () => setFolder(''));
   $('help-btn').addEventListener('click', () => openHelp());
   $('help-close').addEventListener('click', () => $('help').close());
   $('help').addEventListener('click', (e) => { if (e.target === $('help')) $('help').close(); });
@@ -2876,7 +2938,7 @@ const testUI = {
     state.q = q.text;
     searchSoon.cancel();
     syncFilterUI();
-    if (state.view !== 'folder' || state.folder) setFolder('');
+    if (state.view !== 'folder' || state.folders.length) setFolder('');
     else list.reload();
     toast('Searching the query text. Browse folders and similar sounds too.');
   },
@@ -2994,6 +3056,11 @@ function onKeyDown(e) {
       if (onRange) return;
       e.preventDefault();
       player.nudge((e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 5 : 1));
+      break;
+    case 'a':
+    case 'A':
+      e.preventDefault();
+      setFolder('');
       break;
     case 'l':
     case 'L':
@@ -3119,7 +3186,7 @@ async function init() {
   refreshShortlist();
   await tree.init();
   list.reload();
-  if (state.view === 'folder' && state.folder) tree.revealPath(state.folder).catch(() => {});
+  if (state.view === 'folder') for (const f of chosenFolders()) await tree.revealPath(f).catch(() => {});
   list.vp.focus({ preventScroll: true });
 }
 

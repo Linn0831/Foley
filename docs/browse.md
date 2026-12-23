@@ -17,6 +17,8 @@ It works offline: no CDN, no build step, fonts bundled (Michroma, Barlow and Jet
 
 - **Top bar:** the number of active sounds, the loudness-match target, the library root, and the **Scans** indicator (last scan, next scheduled one). The gear button holds display settings and `?` lists the shortcuts.
 - **Library (left):** the **Shortlist** (your stars), the **Test set** (when `[eval] testset` is set), **All sounds** and the folder tree with recursive counts (only the [chosen folders](configuration.md#choosing-folders), when there are any).
+
+To work in several folders at once, `Ctrl`-click (`Cmd` on a Mac) adds or takes away one, and `Shift`-click takes every visible row from the last clicked one. `Enter` on a focused row does the same with those keys. The list, search, filters, counts and similar sounds then cover those folders together, and a folder inside another chosen one counts once. The Library header shows how many are chosen; click it, **All sounds** or press `A` to go back to everything.
 - **Results (middle):** search box, sort, and filters for duration, loudness, maximum attack, SFX/music, file type and starred. Each row shows the name, format, the top AudioSet tags, the caption, duration, a loudness bar with LUFS, and true peak. In a search, a meter and number show how well each file matches.
 - **Analysis (right):** status and format, the folder path with **Copy**, the spectral overview image (with a playhead), a loudness gauge (integrated LUFS, short-term max, true peak, gain to the target), caption, tags with scores, **Similar sounds**, your shortlist note, readouts and band energy, and collapsible sections for licence, exact duplicates, ledger history, embedded metadata and the raw catalog record.
 - **Transport (bottom):** play/pause, restart and stop, a zoomable waveform you can click or drag to seek, **Loop**, **Autoplay** (play each sound as you select it), **Match loudness** with its gain readout, and master volume.
@@ -27,7 +29,7 @@ The gear button switches the console decoration (corner brackets, rulers, dot gr
 
 ## Search
 
-Type in the search box (or press `/`). With CLAP embeddings in the catalog, search is hybrid: keyword matching over names, folders, metadata, tags and captions is blended with CLAP similarity between your words and the audio. The footer says `HYBRID` and the checkpoint in use, and each result shows a match meter. The first search after the server starts loads the CLAP text encoder on the CPU, which takes a few seconds. Search is scoped to the folder you are in; click **All sounds** to search everything.
+Type in the search box (or press `/`). With CLAP embeddings in the catalog, search is hybrid: keyword matching over names, folders, metadata, tags and captions is blended with CLAP similarity between your words and the audio. The footer says `HYBRID` and the checkpoint in use, and each result shows a match meter. The first search after the server starts loads the CLAP text encoder on the CPU, which takes a few seconds. Search is scoped to the folder or folders you chose; click **All sounds** to search everything.
 
 ![Hybrid search with match meters](images/browse-hybrid-search.png)
 
@@ -57,6 +59,8 @@ Star a sound (`S`, or the star button) to put it on the shortlist, and type a no
 | `Home` `End` | First / last sound |
 | `S` | Star / unstar |
 | `F` | Find similar sounds |
+| `A` | All folders |
+| `Ctrl` / `Shift` + click | Choose several folders |
 | `T` | Mark / unmark a good answer for the active test query |
 | `/` | Focus search (`↓` goes back to the results) |
 | `?` | Show the shortcuts |

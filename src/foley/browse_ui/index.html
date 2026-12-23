@@ -44,7 +44,7 @@
 
     <!-- Left: library tree -->
     <nav class="pane pane-tree" aria-label="Library folders">
-      <div class="pane-head"><span class="pane-code" aria-hidden="true">L·01</span><span class="pane-title">Library</span><span class="ruler" aria-hidden="true"></span></div>
+      <div class="pane-head"><span class="pane-code" aria-hidden="true">L·01</span><span class="pane-title">Library</span><span class="ruler" aria-hidden="true"></span><button type="button" class="folders-chosen hidden" id="folders-chosen"><span></span><b aria-hidden="true">×</b></button></div>
       <div class="tree-scroll" id="tree-scroll">
         <button type="button" class="tree-special shortlist" id="shortlist-btn" data-view="shortlist">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>
@@ -401,6 +401,8 @@
           <dt><kbd>F</kbd></dt><dd>Find similar sounds</dd>
           <dt><kbd>T</kbd></dt><dd>Mark / unmark a good answer for the active test query</dd>
           <dt><kbd>/</kbd></dt><dd>Focus search (<kbd>↓</kbd> back to results)</dd>
+          <dt><kbd>Ctrl</kbd> / <kbd>Shift</kbd> + click</dt><dd>Choose several folders (also with <kbd>Enter</kbd>)</dd>
+          <dt><kbd>A</kbd></dt><dd>All folders</dd>
           <dt><kbd>?</kbd></dt><dd>This help</dd>
         </dl>
       </section>

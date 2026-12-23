@@ -196,6 +196,26 @@ def test_folder_is_a_literal_prefix(env):
     ]
 
 
+def test_several_folders_are_one_selection(env):
+    _, server = env
+
+    def paths(*folders, **params):
+        query = [("folder", f) for f in folders] + list({"limit": 1000, **params}.items())
+        out = get_json(server, "/api/list?" + urlencode(query))
+        assert out["total"] == len(out["results"])
+        return [r["path"] for r in out["results"]]
+
+    music = ["odd/music/Theme Song.mp3"]
+    assert sorted(paths("odd/a_b", "odd/music")) == ["odd/a_b/x.wav", *music]
+    # a folder and its own subfolder do not count twice, nor does a folder given twice
+    assert sorted(paths("odd", "odd/a_b", "odd")) == sorted(ODD)
+    assert paths("odd/a_b", "odd/music", is_music=1) == music
+    found = paths("odd/a_b", "packs/Test Bundle 2015/Metal Shelf", q="metal")
+    assert len(found) == 2 and all("Metal Shelf" in p for p in found)
+    assert sorted(paths("odd/a_b", "odd/axb", q="caption")) == ["odd/a_b/x.wav", "odd/axb/y.wav"]
+    assert paths("", "") == paths()  # nothing chosen: everything
+
+
 def test_search_mode_ranks_collapses_and_respects_folder(env):
     _, server = env
     res = listing(server, q="nail scratch")
