@@ -20,6 +20,9 @@ a path lies in (or is) one of them, comparing real, case-normalized paths.
 set, only those (and their subfolders) belong to it; exclude_folders are left out, also
 inside a chosen one. in_library(cfg, rel_path) -> bool answers that for one path, matching
 whole path segments, case-insensitively where the filesystem usually is (Windows).
+library_filter(cfg) is the same question as a function of rel_path, for many paths.
+save_folders(cfg, folders) writes data_dir/folders.json, the choice made in
+`foley browse`; load() lets it replace [library] folders, so every command agrees.
 
 [library] no_redistribute (list of library-relative folders, default empty) ->
 cfg.no_redistribute: files whose licence allows use only inside a product, never
@@ -33,9 +36,11 @@ file for which it is False.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
@@ -296,17 +301,54 @@ def path_key(rel_path: str) -> tuple[str, ...]:
     return tuple(os.path.normcase(p) for p in parts if p and p != ".")
 
 
-def in_library(cfg: Config, rel_path: str) -> bool:
-    """Whether `rel_path` (a file or folder) belongs to the library: in (or under) one of
+def library_filter(cfg: Config) -> Callable[[str], bool]:
+    """Whether a rel_path (a file or folder) belongs to the library: in (or under) one of
     [library] folders when any are set, and not in (or under) one of exclude_folders."""
-    if not cfg.folders and not cfg.exclude_folders:
-        return True
-    parts = path_key(rel_path)
+    chosen = [path_key(d) for d in cfg.folders]
+    left_out = [path_key(d) for d in cfg.exclude_folders]
+    if not chosen and not left_out:
+        return lambda rel_path: True
 
-    def under(folders: list[str]) -> bool:
-        return any(parts[: len(k)] == k for k in map(path_key, folders))
+    def keep(rel_path: str) -> bool:
+        parts = path_key(rel_path)
+        if chosen and not any(parts[: len(k)] == k for k in chosen):
+            return False
+        return not any(parts[: len(k)] == k for k in left_out)
 
-    return (not cfg.folders or under(cfg.folders)) and not under(cfg.exclude_folders)
+    return keep
+
+
+def in_library(cfg: Config, rel_path: str) -> bool:
+    return library_filter(cfg)(rel_path)
+
+
+FOLDERS_FILE = "folders.json"
+
+
+def save_folders(cfg: Config, folders: list[str]) -> None:
+    """Remember the folders chosen in the browser; they replace [library] folders."""
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    path = cfg.data_dir / FOLDERS_FILE
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"folders": folders}, indent=2, ensure_ascii=False),
+                   encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _apply_saved_folders(cfg: Config) -> None:
+    path = cfg.data_dir / FOLDERS_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        folders = _folders(data["folders"], f"{path}: folders")
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ConfigError(
+            f"cannot read {path} ({e}); delete it to go back to [library] folders"
+        ) from e
+    if folders:
+        cfg.folders = folders
+        check_data_dir(cfg)
 
 
 def redistributable(cfg: Config, rel_path: str) -> bool:
@@ -362,4 +404,6 @@ def find_config_file(explicit: str | Path | None = None) -> Path:
 def load(explicit: str | Path | None = None) -> Config:
     path = find_config_file(explicit)
     with path.open("rb") as f:
-        return from_dict(tomllib.load(f), source=path)
+        cfg = from_dict(tomllib.load(f), source=path)
+    _apply_saved_folders(cfg)
+    return cfg

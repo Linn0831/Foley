@@ -25,6 +25,9 @@
     </div>
     <span class="topbar-div" aria-hidden="true"></span>
     <div class="topbar-status" id="status-line" aria-live="polite"><span class="tcell"><span class="tl">Link</span><span class="tv">Connecting…</span></span></div>
+    <button type="button" class="scan-ind folders-btn hidden" id="folders-btn" aria-haspopup="dialog" title="Which folders are the library">
+      <span class="scan-ind-label">Folders</span>
+    </button>
     <button type="button" class="scan-ind hidden" id="scan-ind" aria-haspopup="dialog" title="Library scans: schedule, history and logs">
       <span class="lamp" id="scan-ind-lamp" aria-hidden="true"></span>
       <span class="scan-ind-label">Scans</span>
@@ -435,6 +438,34 @@
         </div>
       </div>
       <p class="sc-note">Remembered in this browser. Animations stop when the system asks for reduced motion.</p>
+    </div>
+  </dialog>
+
+  <dialog class="help folders" id="folders" aria-labelledby="folders-title">
+    <div class="help-head">
+      <span class="pane-code" aria-hidden="true">F·07</span>
+      <h2 id="folders-title">Library folders</h2>
+      <button type="button" class="dlg-close" id="folders-close" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="scans-body">
+      <section class="sc-section">
+        <p class="sc-note muted" id="fd-root"></p>
+        <ul class="fd-list" id="fd-list" aria-label="Library folders"></ul>
+        <form class="fd-add" id="fd-add" autocomplete="off">
+          <input type="text" id="fd-path" placeholder="Folder path" aria-label="Folder to add" spellcheck="false">
+          <button type="submit" class="btn mono-btn">Add</button>
+          <button type="button" class="btn mono-btn" id="fd-browse">Browse…</button>
+        </form>
+        <p class="sc-note muted">Removing a folder keeps its analysis and stars: they are back when you add it again. Nothing on disk changes.</p>
+      </section>
+      <section class="sc-section">
+        <div class="sc-run-row">
+          <button type="button" class="btn sc-primary" id="fd-scan">Scan now</button>
+          <span class="sc-run-state">Analyzes what is new in these folders.</span>
+        </div>
+      </section>
     </div>
   </dialog>
 

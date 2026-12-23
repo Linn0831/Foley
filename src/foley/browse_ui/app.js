@@ -226,6 +226,7 @@ function tcell(label, value, cls, title) {
 function renderStatus() {
   const s = state.status;
   if (!s) return;
+  $('folders-btn').classList.toggle('hidden', !s.folders_editable);
   const a = s.assets || {};
   const cells = [tcell('Sounds', fmtInt(a.active), null, 'Active sounds in the catalog')];
   if (a.error) cells.push(tcell('Undecodable', fmtInt(a.error), 'warn', 'Files Foley could not decode'));
@@ -3000,7 +3001,7 @@ function onKeyDown(e) {
     if (e.key === '?') { e.preventDefault(); $('help').close(); }
     return; // <dialog> handles Esc itself
   }
-  if (scanUI.dlg.open || testUI.dlg.open || $('settings').open) return; // dialogs keep their keys; Esc closes them
+  if (scanUI.dlg.open || testUI.dlg.open || foldersUI.dlg.open || $('settings').open) return; // dialogs keep their keys; Esc closes them
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target;
   if (isTyping(t)) {
@@ -3151,6 +3152,106 @@ function wireResizers() {
   }
 }
 
+// ------------------------------------------------------------------ library folders
+
+// Which folders under the root are the library. Offered only to a page on the computer
+// that runs the server (status.folders_editable).
+const foldersUI = {
+  dlg: $('folders'),
+  data: null,
+  busy: false,
+
+  init() {
+    $('folders-btn').addEventListener('click', () => this.open());
+    $('folders-close').addEventListener('click', () => this.dlg.close());
+    this.dlg.addEventListener('click', (e) => { if (e.target === this.dlg) this.dlg.close(); });
+    $('fd-add').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const path = $('fd-path').value.trim();
+      if (path) this.change({ add: path });
+    });
+    $('fd-browse').addEventListener('click', () => this.browse());
+    $('fd-scan').addEventListener('click', () => this.scan());
+  },
+
+  async open() {
+    if (!this.dlg.open) this.dlg.showModal();
+    try {
+      this.data = await api('/api/folders');
+      this.render();
+    } catch (e) {
+      toast(`Couldn't load the folders: ${e.message}`, 'error');
+    }
+  },
+
+  render() {
+    const d = this.data;
+    if (!d) return;
+    $('fd-root').textContent = d.folders.length ? `In ${d.root}`
+      : `The library is all of ${d.root}. Adding a folder narrows it to the folders listed here.`;
+    $('fd-list').replaceChildren(...d.folders.map((f) => h('li', null,
+      h('span', { class: 'fd-path', title: f.path, text: f.path }),
+      f.found ? h('span', { class: 'fd-count', text: f.sounds ? `${fmtInt(f.sounds)} sounds` : 'not scanned' })
+        : h('span', { class: 'fd-count bad', text: 'not found' }),
+      h('button', {
+        type: 'button', class: 'btn small', text: 'Remove', 'aria-label': `Remove ${f.path}`,
+        disabled: this.busy || d.folders.length < 2 ? true : null, onclick: () => this.change({ remove: f.path }),
+      }))));
+  },
+
+  setBusy(on) {
+    this.busy = on;
+    for (const el of this.dlg.querySelectorAll('.fd-add .btn, #fd-scan')) el.disabled = on;
+    this.render();
+  },
+
+  async browse() {
+    this.setBusy(true);
+    let path = null;
+    try {
+      ({ path } = await api('/api/folders/pick', { method: 'POST' }));
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    this.setBusy(false);
+    if (path) await this.change({ add: path });
+  },
+
+  async change(body) {
+    this.setBusy(true);
+    try {
+      this.data = await api('/api/folders', { method: 'POST', body: JSON.stringify(body) });
+      if (body.add) $('fd-path').value = '';
+      if (!this.data.applied) toast('A scan is running: the change is complete after it');
+      await this.refreshLibrary();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+    this.setBusy(false);
+  },
+
+  // The library changed under the page: counts, tree, list and the chosen folders.
+  async refreshLibrary() {
+    await loadStatus();
+    await tree.refreshCounts();
+    const within = this.data.folders.map((f) => f.path);
+    const inside = (a, b) => a === b || a.startsWith(b + '/');
+    const kept = state.folders.filter((f) => !within.length || within.some((w) => inside(f, w) || inside(w, f)));
+    if (kept.length !== state.folders.length) setFolders(kept);
+    else { tree.markCurrent(); list.reload(); }
+  },
+
+  async scan() {
+    try {
+      await scanUI.post('/api/scans/run');
+    } catch (e) {
+      if (e.status !== 409) { toast(`Couldn't start a scan: ${e.message}`, 'error'); return; }
+    }
+    this.dlg.close();
+    scanUI.open();
+  },
+};
+
 // ------------------------------------------------------------------ boot
 
 let wired = false;
@@ -3168,6 +3269,7 @@ async function init() {
     overview.init();
     detail.init();
     scanUI.init();
+    foldersUI.init();
     testUI.init();
     syncToggles();
     syncFilterUI();

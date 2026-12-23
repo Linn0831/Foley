@@ -85,6 +85,11 @@ CONTRACT:
 
     default_workers() -> int
 
+    apply_choice(cfg) -> None
+        Makes the catalog follow [library] folders at once, without walking: assets
+        outside them are marked missing, and missing assets inside them whose file is
+        there with the same size and time come back. Takes the index lock (IndexLocked).
+
     prune(cfg, dry_run: bool = True) -> list[str]
         rel_paths of `missing` assets older than prune_missing_days with no ledger
         rows (by content_hash); deletes their catalog rows and cached images unless
@@ -138,7 +143,14 @@ import xxhash
 
 from foley import captions, decode, features, loudness, scan, search
 from foley.catalog import db
-from foley.config import Config, check_data_dir, clap_checkpoints, in_library, path_key
+from foley.config import (
+    Config,
+    check_data_dir,
+    clap_checkpoints,
+    in_library,
+    library_filter,
+    path_key,
+)
 from foley.models import clap as clap_models
 from foley.models import panns, prep
 
@@ -626,7 +638,8 @@ def _sync(cfg, conn, summary: RunSummary, requested, force, prog: _Progress,
         stage_map.setdefault(r[0], {})[r[1]] = r[2]
     # Files of folders that are no longer chosen: they go `missing` like any other, but
     # that is the configuration's doing, so the guards below do not count them.
-    left_out = {r["id"] for r in rows if not in_library(cfg, r["rel_path"])}
+    keep = library_filter(cfg)
+    left_out = {r["id"] for r in rows if not keep(r["rel_path"])}
     kept = sum(r["status"] != "missing" and r["id"] not in left_out for r in rows)
     if not result.audio and not allow_mass_missing and kept:
         raise LibraryUnavailable(
@@ -898,6 +911,48 @@ def _match_renames(old_rows, new_files) -> list:
         (olds[k][0], fs[0]) for k, fs in news.items()
         if len(fs) == 1 and len(olds.get(k, ())) == 1
     ]
+
+
+def apply_choice(cfg: Config) -> None:
+    check_data_dir(cfg)
+    lock = _acquire_lock(cfg)
+    try:
+        conn = db.open_catalog(cfg)
+        try:
+            _apply_choice(cfg, conn)
+        finally:
+            conn.close()
+    finally:
+        _release_lock(cfg, lock)
+
+
+def _apply_choice(cfg: Config, conn) -> None:
+    keep = library_filter(cfg)
+    versions = stage_versions(cfg)
+    rows = conn.execute(
+        "SELECT id, rel_path, size_bytes, mtime_ns, status FROM assets"
+    ).fetchall()
+    stage_map: dict[int, dict[str, str]] = {}
+    for r in conn.execute("SELECT asset_id, stage, version FROM asset_stages"):
+        stage_map.setdefault(r[0], {})[r[1]] = r[2]
+    gone = [r["id"] for r in rows if r["status"] != "missing" and not keep(r["rel_path"])]
+    back = []
+    for r in rows:
+        if r["status"] != "missing" or not keep(r["rel_path"]):
+            continue
+        try:
+            st = os.stat(cfg.abs_path(r["rel_path"]))
+        except OSError:
+            continue
+        if (st.st_size, st.st_mtime_ns) == (r["size_bytes"], r["mtime_ns"]):
+            done = stage_map.get(r["id"], {})
+            current = all(stage_current(s, done.get(s), versions) for s in CORE_STAGES)
+            back.append(("active" if current else "pending", r["id"]))
+    now = db.utcnow()
+    with db.transaction(conn):
+        conn.executemany("UPDATE assets SET status='missing', missing_since=? WHERE id=?",
+                         [(now, i) for i in gone])
+        conn.executemany("UPDATE assets SET status=?, missing_since=NULL WHERE id=?", back)
 
 
 def default_workers() -> int:

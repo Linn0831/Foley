@@ -94,6 +94,17 @@ CONTRACT:
                                   Cached in data_dir/peaks/ keyed by content_hash + n
                                   (+ PEAKS_VERSION).
         GET  /api/shortlist       {"items": shortlist_items(...)}
+
+    Chosen folders ([library] folders, config.save_folders), only for a page on the
+    computer the server runs on, and only when the server is bound to a loopback address
+    (else 403; /api/status says folders_editable):
+        GET  /api/folders         {root, folders: [{path, found, sounds}]}
+        POST /api/folders         body {"add": path} (absolute or root-relative; must be a
+                                  folder inside the root) or {"remove": folder} -> GET
+                                  payload + applied (false while a scan holds the index
+                                  lock). Saved in data_dir/folders.json, applied at once
+                                  (sync.apply_choice), no disk walk.
+        POST /api/folders/pick    {path | null}: the system's folder dialog
         POST /api/shortlist       body {"id", "starred", "note"?} -> {"starred", "note"};
                                   unstar removes the entry; starring again with a note
                                   updates the note, without "note" keeps the old one.
@@ -209,11 +220,13 @@ import math
 import os
 import socket
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import wave
 from collections import Counter, OrderedDict, defaultdict
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -223,7 +236,15 @@ import numpy as np
 from foley import mcp_http
 from foley import scans as scans_mod
 from foley.catalog import db
-from foley.config import Config, normalize_host
+from foley.config import (
+    Config,
+    ConfigError,
+    check_data_dir,
+    library_filter,
+    normalize_host,
+    path_key,
+    save_folders,
+)
 
 log = logging.getLogger("foley.browse")
 
@@ -511,9 +532,10 @@ _SORT_KEYS = {
 
 
 class _Snapshot:
-    """Every active asset with its sortable features; immutable once built."""
+    """Every active asset of the library with its sortable features; immutable once built.
+    `keep` leaves out assets of folders no longer chosen that no scan has seen yet."""
 
-    def __init__(self, conn: sqlite3.Connection, version: int):
+    def __init__(self, conn: sqlite3.Connection, version: int, keep):
         self.version = version
         rows = conn.execute(
             "SELECT a.id, a.rel_path, a.ext, a.content_hash, f.duration_s, f.lufs_integrated, "
@@ -521,7 +543,7 @@ class _Snapshot:
             "FROM assets a LEFT JOIN features f ON f.asset_id = a.id "
             "WHERE a.status = 'active'"
         ).fetchall()
-        self.entries = [_Entry(r) for r in rows]
+        self.entries = [_Entry(r) for r in rows if keep(r[1])]
         self.by_id = {e.id: e for e in self.entries}
         self.copies = Counter(e.content_hash for e in self.entries if e.content_hash)
         self._orders: dict[str, list[_Entry]] = {}
@@ -684,6 +706,33 @@ def _folders_note(cfg: Config) -> str | None:
     return status.folders_note(cfg)
 
 
+# Tk's askdirectory is the system's own folder dialog on Windows. A process of its own:
+# Tk wants the main thread.
+_PICK_SCRIPT = """\
+import sys, tkinter
+from tkinter import filedialog
+top = tkinter.Tk()
+top.withdraw()
+top.attributes("-topmost", True)
+chosen = filedialog.askdirectory(parent=top, initialdir=sys.argv[1], mustexist=True)
+sys.stdout.buffer.write(str(chosen or "").encode("utf-8"))
+"""
+
+
+def pick_folder(initial: Path) -> str | None:
+    """The folder a person picks in a dialog, or None when they cancel."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", _PICK_SCRIPT, str(initial)],
+                              capture_output=True, timeout=900, creationflags=flags)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise _HTTPError(500, "no folder dialog here; type the path") from e
+    if done.returncode:
+        log.warning("folder dialog failed: %s", done.stderr.decode("utf-8", "replace")[-500:])
+        raise _HTTPError(500, "no folder dialog here; type the path")
+    return done.stdout.decode("utf-8") or None
+
+
 def _norm_folder(value: str | None) -> str:
     return (value or "").replace("\\", "/").strip().strip("/")
 
@@ -839,6 +888,11 @@ class BrowseApp:
         self.check_interval_s = CHECK_INTERVAL_S
         self.render_lock = threading.Lock()
         self.testset_lock = threading.Lock()
+        # Only a server that listens on this computer alone may change the folders.
+        self.local_only = is_loopback(bound)
+        self.folders_lock = threading.Lock()
+        self.pick_lock = threading.Lock()
+        self.pick_folder = pick_folder
         self.decode_slots = threading.BoundedSemaphore(DECODE_SLOTS)
         self.transcodes = _LRU(max_items=16, max_bytes=TRANSCODE_CACHE_BYTES)
         self._filtered = _LRU(max_items=32)
@@ -869,7 +923,7 @@ class BrowseApp:
             self._snap_checked = now
             if self._snap is None or fp != self._snap_print:
                 self._snap_version += 1
-                self._snap = _Snapshot(conn, self._snap_version)
+                self._snap = _Snapshot(conn, self._snap_version, library_filter(self.cfg))
                 self._snap_print = fp
                 self._filtered.clear()
             return self._snap
@@ -880,6 +934,12 @@ class BrowseApp:
         counts = {s: 0 for s in ("active", "missing", "error", "pending")}
         for st, n in conn.execute("SELECT status, count(*) FROM assets GROUP BY status"):
             counts[st] = n
+
+        if self.cfg.folders or self.cfg.exclude_folders:
+            # files of folders that are not chosen are left out, not lost
+            keep = library_filter(self.cfg)
+            counts["missing"] = sum(keep(r[0]) for r in conn.execute(
+                "SELECT rel_path FROM assets WHERE status = 'missing'"))
 
         def has(table: str) -> bool:
             return bool(conn.execute(f"SELECT EXISTS (SELECT 1 FROM {table})").fetchone()[0])
@@ -940,6 +1000,82 @@ class BrowseApp:
             out["encoder"] = vectors.encoder_state(r.clap_model)
             out["error"] = vectors.encoder_error(r.clap_model)
         return out
+
+    # ----------------------------------------------------------------- chosen folders
+
+    def folders_view(self, conn: sqlite3.Connection) -> dict:
+        counts = self.snapshot(conn).tree()[0]
+        sounds = {path_key(folder): n for folder, n in counts.items()}
+        return {
+            "root": str(self.cfg.library_root),
+            "folders": [
+                {"path": d, "found": self.cfg.abs_path(d).is_dir(),
+                 "sounds": sounds.get(path_key(d), 0)}
+                for d in sorted(self.cfg.folders, key=str.casefold)
+            ],
+        }
+
+    def change_folders(self, conn: sqlite3.Connection, body: dict) -> dict:
+        """{"add": path} (absolute or relative to the root) or {"remove": folder}."""
+        from foley import sync
+
+        add, remove = body.get("add"), body.get("remove")
+        if not isinstance(add, str) and not isinstance(remove, str):
+            raise _HTTPError(400, "body needs `add` or `remove`: a folder path")
+        with self.folders_lock:
+            if isinstance(add, str):
+                folders = self._with_folder(add)
+            else:
+                if remove not in self.cfg.folders:
+                    raise _HTTPError(404, f"not a chosen folder: {remove}")
+                folders = [d for d in self.cfg.folders if d != remove]
+                if not folders:  # an empty list would mean the whole root
+                    raise _HTTPError(409, "the last folder cannot be removed")
+            save_folders(self.cfg, folders)
+            self.cfg.folders = folders
+            try:
+                sync.apply_choice(self.cfg)
+                applied = True
+            except sync.IndexLocked:  # a scan is running: it or the next one catches up
+                applied = False
+            self.invalidate()
+        return {**self.folders_view(conn), "applied": applied}
+
+    def _with_folder(self, text: str) -> list[str]:
+        """The chosen folders plus the one `text` names."""
+        text = text.strip().strip('"')
+        if not text:
+            raise _HTTPError(400, "type a folder path")
+        root = os.path.realpath(self.cfg.library_root)
+        real = os.path.realpath(os.path.join(root, text))
+        try:
+            rel = os.path.relpath(real, root).replace(os.sep, "/")
+        except ValueError:  # another drive
+            rel = ".."
+        if rel == "." or rel == ".." or rel.startswith("../"):
+            raise _HTTPError(400, f"not a folder inside the library root {root}")
+        if not os.path.isdir(real):
+            raise _HTTPError(400, f"folder not found: {real}")
+        if not library_filter(replace(self.cfg, folders=[]))(rel):
+            raise _HTTPError(409, "left out by [library] exclude_folders")
+        key = path_key(rel)
+        if any(key[: len(k)] == k for k in map(path_key, self.cfg.folders)):
+            raise _HTTPError(409, f"already in the library: {rel}")
+        folders = [d for d in self.cfg.folders if path_key(d)[: len(key)] != key] + [rel]
+        try:
+            check_data_dir(replace(self.cfg, folders=folders))
+        except ConfigError as e:
+            raise _HTTPError(409, str(e)) from e
+        return folders
+
+    def pick(self) -> dict:
+        """Ask with the system's folder dialog, on the computer the server runs on."""
+        if not self.pick_lock.acquire(blocking=False):
+            raise _HTTPError(409, "the folder dialog is already open")
+        try:
+            return {"path": self.pick_folder(self.cfg.library_root)}
+        finally:
+            self.pick_lock.release()
 
     # ----------------------------------------------------------------- scans
 
@@ -1705,6 +1841,18 @@ class _Handler(BaseHTTPRequestHandler):
             raise _HTTPError(404, f"no such asset: {text}")
         return int(text)
 
+    def _local_page(self) -> bool:
+        """Whether this request may change the folders: the server listens on this
+        computer only, and the page was opened here under a loopback name."""
+        host = normalize_host(self.headers.get("Host") or "")
+        return (self.app.local_only and is_loopback(self.client_address[0])
+                and is_loopback(host))
+
+    def _require_local(self) -> None:
+        if not self._local_page():
+            raise _HTTPError(403, "folders can only be changed from a page on the computer "
+                                  "that runs foley browse, with the server not on the network")
+
     def _route_get(self, path: str, qs: dict) -> None:
         app = self.app
         if path in ("/", "/index.html"):
@@ -1716,7 +1864,10 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         if path == "/api/status":
-            return self._json(app.status(self.conn))
+            return self._json({**app.status(self.conn), "folders_editable": self._local_page()})
+        if path == "/api/folders":
+            self._require_local()
+            return self._json(app.folders_view(self.conn))
         if path == "/api/tree":
             return self._json(app.tree(self.conn, (qs.get("path") or [""])[-1]))
         if path == "/api/list":
@@ -1756,6 +1907,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(self.app.testset_delete_query(path[len(prefix):], qs))
 
     def _route_post(self, path: str) -> None:
+        if path in ("/api/folders", "/api/folders/pick"):
+            self._require_local()
+            if path == "/api/folders":
+                return self._json(self.app.change_folders(self.conn, self._body()))
+            return self._json(self.app.pick())
         if path == "/api/testset/mark":
             return self._json(self.app.testset_mark(self.conn, self._body()))
         if path == "/api/testset/query":

@@ -9,7 +9,7 @@ foley browse --verbose          # log every request
 foley browse --log-file C:/Users/me/AppData/Local/Foley/logs/browse.log
 ```
 
-It works offline: no CDN, no build step, fonts bundled (Michroma, Barlow and JetBrains Mono, under the SIL Open Font License). It never writes to the library. Everything it caches (peaks, images, the shortlist, the scan schedule and logs) lives in the data folder; the only other file it writes is the test set you configured.
+It works offline: no CDN, no build step, fonts bundled (Michroma, Barlow and JetBrains Mono, under the SIL Open Font License). It never writes to the library. Everything it caches (peaks, images, the shortlist, the chosen folders, the scan schedule and logs) lives in the data folder; the only other file it writes is the test set you configured.
 
 ![foley browse: folder view with a sound playing](images/browse-hero.png)
 
@@ -26,6 +26,12 @@ To work in several folders at once, `Ctrl`-click (`Cmd` on a Mac) adds or takes 
 **Match loudness** plays every clip at `[browse] loudness_target_lufs` (default -20 LUFS) so quiet and hot files audition at the same level, with the gain clamped to -24..+12 dB. It changes playback only. Files the browser cannot play natively (AIFF) are transcoded to WAV on the fly.
 
 The gear button switches the console decoration (corner brackets, rulers, dot grid) on or off and picks comfortable or compact rows; both are remembered per browser. Panes can be resized by dragging their edges.
+
+## Folders
+
+**Folders**, beside Scans, lists the folders under the library root that make up the library ([choosing folders](configuration.md#choosing-folders)). Type a path, absolute or relative to the root, or pick one with **Browse…**, which opens the system's folder dialog. Removing a folder takes its sounds out of the list, search and tree at once; its analysis and stars are kept and are back when you add it again, and nothing on disk changes. A newly added folder shows up after a scan, which you start yourself with **Scan now**. While the library is the whole root, adding a folder narrows it to the folders listed.
+
+The button is there only for a page on the computer that runs the server, and only while the server listens on that computer alone (`[browse] host` a loopback address). A server on the network lets nobody change the folders. The list is saved in `folders.json` in the data folder and replaces `[library] folders` until you delete it.
 
 ## Search
 

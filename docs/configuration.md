@@ -34,7 +34,9 @@ With `folders` set, only those folders and their subfolders are the library: `fo
 
 - **A folder you no longer choose** (or now exclude): the next scan marks its files `missing`, so they leave search and the browser. Their rows, analysis, stars, notes and ledger entries stay, and choosing the folder again brings them back without analysing anything. The [mass-missing guard](design.md#library-sync) does not count them. As for any missing file, `foley prune --apply` later removes the catalog rows that have no ledger entries.
 - **A chosen folder that is not there** (renamed, mistyped, drive not mounted) is reported by `foley index`, `foley status` and the browser, and nothing under it is marked missing. If none of the chosen folders is there, the run fails. If you renamed it, put the new name in `folders`: the files are recognised as moved and keep their analysis.
-- A change takes effect with the next scan.
+- A change in `foley.toml` takes effect with the next scan.
+
+`foley browse` can change the folders too ([Folders](browse.md#folders)). That takes effect at once, and the list then lives in `<data_dir>/folders.json`, which replaces `folders` for every command; delete the file to fall back.
 
 With `folders` or `exclude_folders` set, `storage.data_dir` may be inside `root`, as long as it is outside the chosen folders.
 

@@ -5,13 +5,15 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import threading
 
 import audiogen as ag
 import pytest
 from conftest import OLD_MTIME
+from test_browse import get_json
 from test_sync import install_fakes
 
-from foley import config, scan, status, sync
+from foley import browse, config, scan, status, sync
 from foley.catalog import db
 
 # The characters folder names tend to have: &, +, ~, spaces, CJK.
@@ -237,3 +239,129 @@ def test_missing_folders_are_told(bank):
     finally:
         conn.close()
     assert chosen["not_found"] == ["extra/Typo", "extra/Tyop"]
+
+
+# --------------------------------------------------------------------------- foley browse
+
+
+@pytest.fixture
+def served(bank):
+    """The indexed library behind a server on this computer."""
+    sync.run_index(bank, workers=1)
+    server = browse.make_server(bank, "127.0.0.1", 0)
+    server.app.check_interval_s = 0.0
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield bank, server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _post(server, expect=200, **body):
+    return get_json(server, "/api/folders", expect=expect, method="POST", body=body)
+
+
+def _paths(server) -> list[str]:
+    return sorted(r["path"] for r in get_json(server, "/api/list?limit=1000")["results"])
+
+
+def test_folders_are_listed_removed_and_added_back(served, calls):
+    cfg, server = served
+    view = get_json(server, "/api/folders")
+    assert [f["path"] for f in view["folders"]] == sorted(ODD, key=str.casefold)
+    assert {f["path"]: f["sounds"] for f in view["folders"]}[ODD[0]] == 2
+    assert all(f["found"] for f in view["folders"])
+    calls.clear()
+
+    view = _post(server, remove=ODD[0])
+    assert view["applied"] is True
+    assert ODD[0] not in [f["path"] for f in view["folders"]]
+    assert _paths(server) == _chosen_files(ODD[1:])
+    assert _rows(cfg)[f"{ODD[0]}/a0.wav"] == "missing"
+    status_ = get_json(server, "/api/status")
+    assert status_["assets"]["missing"] == 0  # left out, not lost
+    assert status_["folders_editable"] is True
+
+    view = _post(server, add=str(cfg.abs_path(ODD[0])))  # an absolute path works too
+    assert view["applied"] is True
+    assert _paths(server) == _chosen_files()
+    assert not calls["read"]  # nothing is analysed again
+
+
+def test_an_added_folder_is_saved_and_scanned_on_request(served, tmp_path):
+    cfg, server = served
+    view = _post(server, add=OTHER)
+    assert {f["path"]: f["sounds"] for f in view["folders"]}[OTHER] == 0
+    assert f"{OTHER}/c.wav" not in _paths(server)
+    sync.run_index(cfg, workers=1)
+    assert f"{OTHER}/c.wav" in _paths(server)
+
+    # every other command reads the same choice; the TOML stays the start value
+    toml = tmp_path / "foley.toml"
+    toml.write_text(
+        f"[library]\nroot = '{cfg.library_root}'\nfolders = ['{ODD[1]}']\n"
+        f"[storage]\ndata_dir = '{cfg.data_dir}'\n", encoding="utf-8")
+    assert set(config.load(toml).folders) == {*ODD, OTHER}
+    (cfg.data_dir / config.FOLDERS_FILE).unlink()
+    assert config.load(toml).folders == [ODD[1]]
+
+
+def test_a_parent_replaces_its_chosen_folders(served):
+    _, server = served
+    view = _post(server, add="extra")
+    assert [f["path"] for f in view["folders"]] == ["extra"]
+
+
+def test_folder_changes_that_are_refused(served, tmp_path):
+    cfg, server = served
+    (tmp_path / "outside").mkdir()
+    for body, code in (
+        ({"add": str(tmp_path / "outside")}, 400),
+        ({"add": "../outside"}, 400),
+        ({"add": str(cfg.library_root)}, 400),
+        ({"add": "extra/no such folder"}, 400),
+        ({"add": "  "}, 400),
+        ({"add": f"{ODD[0]}/old"}, 409),  # already in the library
+        ({"remove": OTHER}, 404),
+        ({}, 400),
+    ):
+        assert _post(server, expect=code, **body)["error"]
+    for folder in ODD[1:]:
+        _post(server, remove=folder)
+    assert _post(server, expect=409, remove=ODD[0])["error"]
+    assert cfg.folders == [ODD[0]]
+
+
+def test_folders_stay_put_while_a_scan_holds_the_lock(served, monkeypatch):
+    cfg, server = served
+
+    def locked(_):
+        raise sync.IndexLocked("busy")
+
+    monkeypatch.setattr(sync, "apply_choice", locked)
+    assert _post(server, remove=ODD[0])["applied"] is False
+    assert _paths(server) == _chosen_files(ODD[1:])  # hidden at once all the same
+
+
+def test_only_a_page_on_this_computer_changes_folders(served):
+    cfg, server = served
+    server.app.allowed_hosts = {*server.app.allowed_hosts, "somebox"}
+    elsewhere = {"Host": "somebox"}
+    assert get_json(server, "/api/status", headers=elsewhere)["folders_editable"] is False
+    get_json(server, "/api/folders", expect=403, headers=elsewhere)
+    get_json(server, "/api/folders/pick", expect=403, method="POST", headers=elsewhere)
+
+    server.app.local_only = False  # as when bound to the network
+    get_json(server, "/api/folders", expect=403)
+    _post(server, expect=403, remove=ODD[0])
+    assert cfg.folders == ODD
+    assert browse.BrowseApp(cfg, "0.0.0.0").local_only is False
+
+
+def test_the_folder_dialog_answers_with_the_picked_path(served):
+    cfg, server = served
+    server.app.pick_folder = lambda initial: str(initial / "extra")
+    picked = get_json(server, "/api/folders/pick", method="POST")
+    assert picked == {"path": str(cfg.library_root / "extra")}
