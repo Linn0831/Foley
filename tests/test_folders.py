@@ -334,6 +334,19 @@ def test_folder_changes_that_are_refused(served, tmp_path):
     assert cfg.folders == [ODD[0]]
 
 
+def test_narrowing_the_whole_root_needs_a_yes(served):
+    cfg, server = served
+    cfg.folders = []
+    sync.run_index(cfg, workers=1)
+    everything = _paths(server)
+    assert f"{OTHER}/c.wav" in everything
+    assert "narrow" in _post(server, expect=409, add=ODD[0])["error"]
+    assert cfg.folders == [] and _paths(server) == everything
+    assert not (cfg.data_dir / config.FOLDERS_FILE).exists()
+    _post(server, add=ODD[0], narrow=True)
+    assert _paths(server) == _chosen_files(ODD[:1])
+
+
 def test_folders_stay_put_while_a_scan_holds_the_lock(served, monkeypatch):
     cfg, server = served
 

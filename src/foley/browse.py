@@ -100,7 +100,8 @@ CONTRACT:
     (else 403; /api/status says folders_editable):
         GET  /api/folders         {root, folders: [{path, found, sounds}]}
         POST /api/folders         body {"add": path} (absolute or root-relative; must be a
-                                  folder inside the root) or {"remove": folder} -> GET
+                                  folder inside the root; "narrow": true as well while
+                                  the library is the whole root) or {"remove": folder} -> GET
                                   payload + applied (false while a scan holds the index
                                   lock). Saved in data_dir/folders.json, applied at once
                                   (sync.apply_choice), no disk walk.
@@ -1016,7 +1017,8 @@ class BrowseApp:
         }
 
     def change_folders(self, conn: sqlite3.Connection, body: dict) -> dict:
-        """{"add": path} (absolute or relative to the root) or {"remove": folder}."""
+        """{"add": path} (absolute or relative to the root) or {"remove": folder}. While
+        the library is the whole root, adding narrows it: only with "narrow": true."""
         from foley import sync
 
         add, remove = body.get("add"), body.get("remove")
@@ -1025,6 +1027,9 @@ class BrowseApp:
         with self.folders_lock:
             if isinstance(add, str):
                 folders = self._with_folder(add)
+                if not self.cfg.folders and body.get("narrow") is not True:
+                    raise _HTTPError(409, "the library is the whole root: adding a folder "
+                                          "would leave only that folder (send narrow: true)")
             else:
                 if remove not in self.cfg.folders:
                     raise _HTTPError(404, f"not a chosen folder: {remove}")

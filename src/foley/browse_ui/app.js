@@ -3218,6 +3218,14 @@ const foldersUI = {
   },
 
   async change(body) {
+    if (body.add && this.data && !this.data.folders.length) {
+      const ok = window.confirm(`The library is now all of ${this.data.root}.\n\n`
+        + `With this it becomes only:\n${body.add}\n\n`
+        + 'Everything else leaves search and the folder tree. Its analysis and stars are kept, and nothing on disk changes. '
+        + 'To go back to the whole root, delete folders.json in the data folder.');
+      if (!ok) return;
+      body = { ...body, narrow: true };
+    }
     this.setBusy(true);
     try {
       this.data = await api('/api/folders', { method: 'POST', body: JSON.stringify(body) });
